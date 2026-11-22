@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use chrono::Utc;
+use time::OffsetDateTime;
 
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "db", derive(sqlx::FromRow))]
@@ -14,8 +14,8 @@ pub struct Upload {
     pub tasks: Vec<ProcessingTask>,
     pub external_tasks: Vec<String>,
     pub info: Option<Vec<u8>>,
-    pub created_at: chrono::DateTime<Utc>,
-    pub expires_at: chrono::DateTime<Utc>,
+    pub created_at: OffsetDateTime,
+    pub expires_at: OffsetDateTime,
 }
 
 #[derive(Debug, Clone)]
@@ -41,7 +41,7 @@ pub struct CreateUpload {
     pub tasks: Vec<ProcessingTask>,
     pub external_tasks: Vec<String>,
     pub info: Option<Vec<u8>>,
-    pub expires_at: chrono::DateTime<Utc>,
+    pub expires_at: OffsetDateTime,
 }
 
 #[derive(Debug, Clone)]
@@ -62,5 +62,5 @@ pub struct UploadResponse {
     pub file_id: uuid::Uuid,
     pub upload_url: String,
     pub form_fields: HashMap<String, String>,
-    pub expires_at: chrono::DateTime<Utc>,
+    pub expires_at: OffsetDateTime,
 }

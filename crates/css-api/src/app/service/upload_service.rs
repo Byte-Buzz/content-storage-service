@@ -109,7 +109,7 @@ impl UploadService {
             .await?;
 
         let id = uuid::Uuid::new_v4();
-        let now = chrono::Utc::now();
+        let now = time::OffsetDateTime::now_utc();
 
         let expires_at = now + ttl;
 

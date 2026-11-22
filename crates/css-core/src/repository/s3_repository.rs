@@ -1,7 +1,7 @@
 use std::time::SystemTime;
 
 use aws_sdk_s3::presigning::PresigningConfig;
-use chrono::Utc;
+use time::OffsetDateTime;
 
 use crate::{
     domain::{
@@ -43,7 +43,7 @@ impl S3Interface for S3Repository {
         &self,
         req: PresignedPostRequest,
     ) -> Result<PresignedPost, RepositoryError> {
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let policy = sign_post_policy(&self.credentials, &self.temp_bucket, &req, now);
 
         let url = format!(

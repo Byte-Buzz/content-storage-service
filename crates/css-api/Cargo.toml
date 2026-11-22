@@ -30,14 +30,14 @@ aws-sdk-s3.workspace = true
 lapin.workspace = true
 
 # Database
-sqlx = { workspace = true, features = ["chrono", "uuid"] }
+sqlx = { workspace = true, features = ["time", "uuid"] }
 
 # Error handling
 thiserror.workspace = true
 
 # Tools
 uuid = { workspace = true, features = ["v4"] }
-chrono.workspace = true
+time.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 percent-encoding.workspace = true
