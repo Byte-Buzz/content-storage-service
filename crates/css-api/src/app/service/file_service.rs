@@ -1,6 +1,5 @@
 use std::collections::{HashMap, HashSet};
 
-use chrono::{DateTime, Utc};
 use css_core::{
     domain::{
         interfaces,
@@ -9,6 +8,7 @@ use css_core::{
     },
     repository::Repositories,
 };
+use time::OffsetDateTime;
 
 use crate::{app::service::error::ServiceError, config::DownloadConfig};
 
@@ -36,8 +36,8 @@ impl FileService {
         }
 
         let window = self.config.url_window.as_secs() as i64;
-        let now = Utc::now().timestamp();
-        let signed_at = DateTime::from_timestamp(now - now % window, 0).unwrap();
+        let now = OffsetDateTime::now_utc().unix_timestamp();
+        let signed_at = OffsetDateTime::from_unix_timestamp(now - now % window).unwrap();
         let expires_in = self.config.url_window * 2;
         let expires_at = signed_at + expires_in;
 
