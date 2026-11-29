@@ -4,7 +4,7 @@ use crate::{
     domain::{
         errors::RepositoryError,
         interfaces::JobInterface,
-        models::{ClaimedJob, ProcessingJobKind},
+        models::{ClaimedJob, CompleteIngest, ProcessingJobKind},
     },
     repository::map_sqlx_error,
 };
@@ -141,6 +141,66 @@ impl JobInterface for JobRepository {
         .await
         .map(|v| v.rows_affected() != 0)
         .map_err(map_sqlx_error)
+    }
+
+    async fn complete_ingest(&self, params: CompleteIngest) -> Result<bool, RepositoryError> {
+        let mut tx = self.pool.begin().await.map_err(map_sqlx_error)?;
+
+        let deleted = sqlx::query!(
+            r#"
+                DELETE FROM processing_jobs
+                WHERE id = $1 AND lease_id = $2
+            "#,
+            params.job_id,
+            params.lease_id,
+        )
+        .execute(&mut *tx)
+        .await
+        .map_err(map_sqlx_error)?
+        .rows_affected();
+
+        if deleted == 0 {
+            return Ok(false);
+        }
+
+        sqlx::query!(
+            r#"
+                INSERT INTO files
+                    (id, app_id, content_type, variants)
+                VALUES ($1, $2, $3, $4)
+            "#,
+            params.file.id,
+            params.file.app_id,
+            params.file.content_type,
+            &params.file.variants,
+        )
+        .execute(&mut *tx)
+        .await
+        .map_err(map_sqlx_error)?;
+
+        for kind in &params.child_tasks {
+            sqlx::query!(
+                r#"
+                    INSERT INTO processing_jobs
+                        (file_id, kind)
+                    VALUES ($1, $2)
+                    ON CONFLICT (file_id, kind) DO NOTHING
+                "#,
+                params.file.id,
+                kind as _,
+            )
+            .execute(&mut *tx)
+            .await
+            .map_err(map_sqlx_error)?;
+        }
+
+        sqlx::query!("DELETE FROM uploads WHERE id = $1", params.file.id)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_sqlx_error)?;
+
+        tx.commit().await.map_err(map_sqlx_error)?;
+        Ok(true)
     }
 
     fn clone_box(&self) -> Box<dyn JobInterface + Send + Sync> {

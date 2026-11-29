@@ -1,3 +1,5 @@
+use super::CreateFile;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "db", derive(sqlx::Type))]
 #[cfg_attr(
@@ -19,4 +21,12 @@ pub struct ClaimedJob {
     pub kind: ProcessingJobKind,
     pub attempts: i32,
     pub lease_id: uuid::Uuid,
+}
+
+#[derive(Debug, Clone)]
+pub struct CompleteIngest {
+    pub job_id: i64,
+    pub lease_id: uuid::Uuid,
+    pub file: CreateFile,
+    pub child_tasks: Vec<ProcessingJobKind>,
 }

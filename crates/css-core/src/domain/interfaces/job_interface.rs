@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use crate::domain::{
     errors::RepositoryError,
-    models::{ClaimedJob, ProcessingJobKind},
+    models::{ClaimedJob, CompleteIngest, ProcessingJobKind},
 };
 
 #[async_trait::async_trait]
@@ -35,6 +35,8 @@ pub trait JobInterface: Send + Sync {
     ) -> Result<bool, RepositoryError>;
 
     async fn complete(&self, job_id: i64, lease_id: uuid::Uuid) -> Result<bool, RepositoryError>;
+
+    async fn complete_ingest(&self, params: CompleteIngest) -> Result<bool, RepositoryError>;
 
     fn clone_box(&self) -> Box<dyn JobInterface + Send + Sync>;
 }
