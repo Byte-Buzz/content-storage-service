@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/css-api",
     "crates/css-migrate",
+    "crates/css-worker-processor",
 ]
 
 [workspace.dependencies]

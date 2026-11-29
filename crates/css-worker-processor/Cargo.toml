@@ -1,0 +1,11 @@
+[package]
+name = "css-worker-processor"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+css-core = { workspace = true, features = ["db"] }
+
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal", "time", "sync", "fs"] }
+tracing.workspace = true

@@ -1036,6 +1036,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "css-worker-processor"
+version = "0.1.0"
+dependencies = [
+ "css-core",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "ctutils"
 version = "0.4.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
