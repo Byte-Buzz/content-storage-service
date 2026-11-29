@@ -10,3 +10,13 @@ pub enum ProcessingJobKind {
     Frames,
     Transcode,
 }
+
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "db", derive(sqlx::FromRow))]
+pub struct ClaimedJob {
+    pub id: i64,
+    pub file_id: uuid::Uuid,
+    pub kind: ProcessingJobKind,
+    pub attempts: i32,
+    pub lease_id: uuid::Uuid,
+}

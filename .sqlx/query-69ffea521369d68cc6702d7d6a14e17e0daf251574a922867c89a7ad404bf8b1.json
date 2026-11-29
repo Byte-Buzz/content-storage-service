@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                DELETE FROM processing_jobs\n                WHERE id = $1 AND lease_id = $2\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "69ffea521369d68cc6702d7d6a14e17e0daf251574a922867c89a7ad404bf8b1"
+}

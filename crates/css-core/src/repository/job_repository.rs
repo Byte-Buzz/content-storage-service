@@ -1,5 +1,11 @@
+use std::time::Duration;
+
 use crate::{
-    domain::{errors::RepositoryError, interfaces::JobInterface, models::ProcessingJobKind},
+    domain::{
+        errors::RepositoryError,
+        interfaces::JobInterface,
+        models::{ClaimedJob, ProcessingJobKind},
+    },
     repository::map_sqlx_error,
 };
 
@@ -29,6 +35,107 @@ impl JobInterface for JobRepository {
             "#,
             file_id,
             kind as _
+        )
+        .execute(&self.pool)
+        .await
+        .map(|v| v.rows_affected() != 0)
+        .map_err(map_sqlx_error)
+    }
+
+    async fn claim(
+        &self,
+        kinds: &[ProcessingJobKind],
+        lease: Duration,
+    ) -> Result<Option<ClaimedJob>, RepositoryError> {
+        let lease_id = uuid::Uuid::new_v4();
+
+        sqlx::query_as!(
+            ClaimedJob,
+            r#"
+                UPDATE processing_jobs
+                SET attempts = attempts + 1,
+                    lease_id = $2,
+                    run_after = now() + make_interval(secs => $3::double precision),
+                    updated_at = now()
+                WHERE id = (
+                    SELECT id FROM processing_jobs
+                    WHERE kind = ANY($1) AND failed_at IS NULL AND run_after <= now()
+                    ORDER BY run_after, id
+                    LIMIT 1
+                    FOR UPDATE SKIP LOCKED
+                )
+                RETURNING id, file_id, kind as "kind!:_", attempts,
+                    lease_id as "lease_id!"
+            "#,
+            kinds as _,
+            lease_id,
+            lease.as_secs_f64(),
+        )
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(map_sqlx_error)
+    }
+
+    async fn retry_later(
+        &self,
+        job_id: i64,
+        lease_id: uuid::Uuid,
+        reason: &str,
+        backoff: Duration,
+    ) -> Result<bool, RepositoryError> {
+        sqlx::query!(
+            r#"
+                UPDATE processing_jobs
+                SET lease_id = NULL,
+                    last_error = $1,
+                    run_after = now() + make_interval(secs => $2::double precision),
+                    updated_at = now()
+                WHERE id = $3 AND lease_id = $4
+            "#,
+            reason,
+            backoff.as_secs_f64(),
+            job_id,
+            lease_id,
+        )
+        .execute(&self.pool)
+        .await
+        .map(|v| v.rows_affected() != 0)
+        .map_err(map_sqlx_error)
+    }
+
+    async fn mark_failed(
+        &self,
+        job_id: i64,
+        lease_id: uuid::Uuid,
+        reason: &str,
+    ) -> Result<bool, RepositoryError> {
+        sqlx::query!(
+            r#"
+                UPDATE processing_jobs
+                SET failed_at = now(),
+                    last_error = $1,
+                    lease_id = NULL,
+                    updated_at = now()
+                WHERE id = $2 AND lease_id = $3
+            "#,
+            reason,
+            job_id,
+            lease_id,
+        )
+        .execute(&self.pool)
+        .await
+        .map(|v| v.rows_affected() != 0)
+        .map_err(map_sqlx_error)
+    }
+
+    async fn complete(&self, job_id: i64, lease_id: uuid::Uuid) -> Result<bool, RepositoryError> {
+        sqlx::query!(
+            r#"
+                DELETE FROM processing_jobs
+                WHERE id = $1 AND lease_id = $2
+            "#,
+            job_id,
+            lease_id,
         )
         .execute(&self.pool)
         .await
