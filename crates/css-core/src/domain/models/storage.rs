@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, path::PathBuf};
 
 use time::OffsetDateTime;
 
@@ -33,4 +33,19 @@ pub struct PresignedGet {
     pub variant: Option<String>,
     pub url: String,
     pub expires_at: OffsetDateTime,
+}
+
+#[derive(Debug, Clone)]
+pub struct ObjectInfo {
+    pub size: i64,
+    pub content_type: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct UploadObjectRequest {
+    pub bucket: String,
+    pub key: String,
+    pub path: PathBuf,
+    pub content_type: String,
+    pub content_disposition: Option<String>,
 }
