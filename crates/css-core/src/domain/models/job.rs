@@ -13,6 +13,16 @@ pub enum ProcessingJobKind {
     Transcode,
 }
 
+impl From<&super::ProcessingTask> for ProcessingJobKind {
+    fn from(task: &super::ProcessingTask) -> Self {
+        match task {
+            super::ProcessingTask::Thumbnails => Self::Thumbnails,
+            super::ProcessingTask::Frames => Self::Frames,
+            super::ProcessingTask::Transcode => Self::Transcode,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "db", derive(sqlx::FromRow))]
 pub struct ClaimedJob {

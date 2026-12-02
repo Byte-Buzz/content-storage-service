@@ -1,12 +1,14 @@
 use std::{error::Error, path::Path};
 
-use css_core::infrastructure::{database::create_pg_pool, logger::init_tracing};
+use css_core::{domain::models::ProcessingJobKind, infrastructure::logger::init_tracing};
 use tokio::{
     signal::unix::{SignalKind, signal},
     sync::watch,
 };
 
+mod app;
 mod config;
+mod media;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
@@ -25,18 +27,34 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         "processor worker starting"
     );
 
-    let pg_pool = create_pg_pool(&config.database).await?;
-    tracing::info!(pool_size = pg_pool.size(), "database pool ready");
-
     prepare_tmp_dir(&config.worker.tmp_dir)?;
+
+    let app = app::App::try_new(&config).await?;
+
+    let lease = config.worker.lease;
+    let poll_interval = config.worker.poll_interval;
 
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let mut signal_rx = shutdown_rx.clone();
 
     let worker = async move {
+        let mut ticker = tokio::time::interval(poll_interval);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
         loop {
             tokio::select! {
-                _ = tokio::time::sleep(config.worker.poll_interval) => {}
+                _ = ticker.tick() => {
+                    match app
+                        .repositories
+                        .job_repository
+                        .claim(&[ProcessingJobKind::Ingest], lease)
+                        .await
+                    {
+                        Ok(Some(job)) => app.services.ingest_service.handle(&job).await,
+                        Ok(None) => {}
+                        Err(e) => tracing::error!(error = %e, "failed to claim a job"),
+                    }
+                }
                 _ = signal_rx.changed() => break,
             }
         }

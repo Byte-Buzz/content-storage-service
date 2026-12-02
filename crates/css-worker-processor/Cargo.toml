@@ -7,5 +7,7 @@ publish = false
 [dependencies]
 css-core = { workspace = true, features = ["db"] }
 
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal", "time", "sync", "fs"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal", "time", "sync", "fs", "process"] }
+thiserror.workspace = true
 tracing.workspace = true
+infer.workspace = true

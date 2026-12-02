@@ -1,0 +1,317 @@
+use std::{path::PathBuf, time::Duration};
+
+use css_core::{
+    domain::{
+        errors::RepositoryError,
+        interfaces::{AppInterface, JobInterface, S3Interface, UploadInterface},
+        models::{
+            App, ClaimedJob, CompleteIngest, CreateFile, ProcessingJobKind, Upload,
+            UploadObjectRequest,
+        },
+        processing::is_supported,
+        storage_keys::{ORIGINAL_VARIANT, temp_key, variant_key},
+    },
+    repository::Repositories,
+};
+
+use crate::{app::service::Outcome, media};
+
+pub struct IngestService {
+    upload_repository: Box<dyn UploadInterface>,
+    app_repository: Box<dyn AppInterface>,
+    job_repository: Box<dyn JobInterface>,
+    s3_repository: Box<dyn S3Interface>,
+    settings: IngestSettings,
+}
+
+pub struct IngestSettings {
+    pub temp_bucket: String,
+    pub bucket: String,
+    pub tmp_dir: PathBuf,
+    pub type_sniff_bytes: usize,
+    pub max_attempts: i32,
+    pub retry_base: Duration,
+}
+
+struct Prepared {
+    upload: Upload,
+    app: App,
+    temp_key: String,
+    content_type: String,
+    verified: bool,
+    path: PathBuf,
+}
+
+impl IngestService {
+    pub fn new(repositories: Repositories, settings: IngestSettings) -> Self {
+        Self {
+            upload_repository: repositories.upload_repository,
+            app_repository: repositories.app_repository,
+            job_repository: repositories.job_repository,
+            s3_repository: repositories.s3_repository,
+            settings,
+        }
+    }
+
+    pub async fn handle(&self, job: &ClaimedJob) {
+        let outcome = match job.kind {
+            ProcessingJobKind::Ingest => self.ingest(job).await,
+            _ => Outcome::Reject("unexpected job kind"),
+        };
+
+        match outcome {
+            Outcome::Done => {}
+            Outcome::Retry(reason) => self.schedule_retry(job, reason).await,
+            Outcome::Reject(reason) => self.reject(job, reason).await,
+        }
+    }
+
+    async fn ingest(&self, job: &ClaimedJob) -> Outcome {
+        let prepared = match self.prepare(job).await {
+            Ok(v) => v,
+            Err(outcome) => return outcome,
+        };
+
+        let outcome = self.process(job, &prepared).await;
+
+        let _ = tokio::fs::remove_file(&prepared.path).await;
+        outcome
+    }
+
+    #[tracing::instrument(skip(self), fields(file_id = %job.file_id))]
+    async fn prepare(&self, job: &ClaimedJob) -> Result<Prepared, Outcome> {
+        let upload = match self.upload_repository.get_by_id(job.file_id).await {
+            Ok(v) => v,
+            Err(RepositoryError::NotFound) => {
+                if let Ok(false) = self.job_repository.complete(job.id, job.lease_id).await {
+                    tracing::debug!(job_id = job.id, lease_id = %job.lease_id, "lease does not match");
+                }
+                return Err(Outcome::Done);
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "failed to load the upload");
+                return Err(Outcome::Retry("failed to load the upload"));
+            }
+        };
+
+        let app = match self.app_repository.get_by_id(upload.app_id).await {
+            Ok(v) => v,
+            Err(RepositoryError::NotFound) => return Err(Outcome::Reject("app not found")),
+            Err(e) => {
+                tracing::warn!(error = %e, "failed to load the app");
+                return Err(Outcome::Retry("failed to load the app"));
+            }
+        };
+
+        let temp_bucket = &self.settings.temp_bucket;
+        let key = temp_key(&app.name, upload.id);
+
+        let head = match self.s3_repository.head_object(temp_bucket, &key).await {
+            Ok(Some(v)) => v,
+            Ok(None) => {
+                tracing::warn!("temp object not found");
+                return Err(Outcome::Retry("temp object not found"));
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "failed to get the object head");
+                return Err(Outcome::Retry("failed to get the object head"));
+            }
+        };
+
+        let file_size = head.size;
+
+        if file_size > upload.max_size {
+            return Err(Outcome::Reject("file exceeds max size"));
+        }
+
+        let prefix = match self
+            .s3_repository
+            .read_object_head(temp_bucket, &key, self.settings.type_sniff_bytes)
+            .await
+        {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::warn!(error = %e, "failed to read the object prefix");
+                return Err(Outcome::Retry("failed to read the object prefix"));
+            }
+        };
+
+        let file_type = infer::get(&prefix);
+
+        let (content_type, verified) = match file_type {
+            Some(t) => {
+                let ct = t.mime_type();
+                if !upload
+                    .accepted_content_types
+                    .iter()
+                    .any(|a| a.eq_ignore_ascii_case(ct))
+                {
+                    return Err(Outcome::Reject("content type is not accepted"));
+                }
+                (ct.to_string(), true)
+            }
+            None => {
+                let declared = upload.content_type.trim().to_ascii_lowercase();
+                if declared.starts_with("image/")
+                    || declared.starts_with("video/")
+                    || declared.starts_with("audio/")
+                {
+                    return Err(Outcome::Reject("could not verify content type"));
+                }
+                (declared, false)
+            }
+        };
+
+        let path = match file_type {
+            Some(t) => self
+                .settings
+                .tmp_dir
+                .join(format!("{}.{}", job.file_id, t.extension())),
+            None => self.settings.tmp_dir.join(job.file_id.to_string()),
+        };
+
+        Ok(Prepared {
+            app,
+            content_type,
+            path,
+            temp_key: key,
+            upload,
+            verified,
+        })
+    }
+
+    #[tracing::instrument(skip_all, fields(file_id = %job.file_id))]
+    async fn process(&self, job: &ClaimedJob, prepared: &Prepared) -> Outcome {
+        let temp_bucket = &self.settings.temp_bucket;
+        let Prepared {
+            temp_key: key,
+            path,
+            content_type,
+            app,
+            upload,
+            verified,
+        } = prepared;
+
+        if let Err(e) = self
+            .s3_repository
+            .download_object(temp_bucket, key, path)
+            .await
+        {
+            tracing::warn!(error = %e, "failed to download the object");
+            return Outcome::Retry("failed to download the object");
+        }
+
+        match media::strip_metadata(path, content_type).await {
+            Ok(()) => {}
+            Err(media::StripError::Invalid { .. }) => {
+                return Outcome::Reject("media tool rejected the file");
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "metadata stripping failed");
+                return Outcome::Retry("metadata stripping failed");
+            }
+        }
+
+        if let Err(e) = self
+            .s3_repository
+            .upload_object(UploadObjectRequest {
+                bucket: self.settings.bucket.clone(),
+                key: variant_key(&app.name, ORIGINAL_VARIANT, job.file_id),
+                path: path.clone(),
+                content_type: content_type.clone(),
+                content_disposition: Some(
+                    if *verified { "inline" } else { "attachment" }.to_string(),
+                ),
+            })
+            .await
+        {
+            tracing::warn!(error = %e, "failed to upload the object");
+            return Outcome::Retry("failed to upload the object");
+        }
+
+        let (child_tasks, skipped_tasks): (Vec<ProcessingJobKind>, Vec<ProcessingJobKind>) = upload
+            .tasks
+            .iter()
+            .map(ProcessingJobKind::from)
+            .partition(|kind| is_supported(*kind, content_type));
+
+        if !skipped_tasks.is_empty() {
+            tracing::debug!(?skipped_tasks, content_type = %content_type, "tasks skipped for this type");
+        }
+
+        let result = self
+            .job_repository
+            .complete_ingest(CompleteIngest {
+                job_id: job.id,
+                lease_id: job.lease_id,
+                file: CreateFile {
+                    id: job.file_id,
+                    app_id: upload.app_id,
+                    content_type: content_type.clone(),
+                    variants: vec![ORIGINAL_VARIANT.to_string()],
+                },
+                child_tasks,
+            })
+            .await;
+
+        match result {
+            Ok(true) => {
+                if let Err(e) = self.s3_repository.delete_object(temp_bucket, key).await {
+                    tracing::warn!(error = %e, "failed to delete the temp object");
+                }
+                tracing::info!(content_type = %content_type, "file ingested");
+                Outcome::Done
+            }
+            Ok(false) => {
+                tracing::warn!("lease lost, another worker finished this job");
+                Outcome::Done
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "failed to complete the ingest");
+                Outcome::Retry("failed to complete the ingest")
+            }
+        }
+    }
+
+    async fn schedule_retry(&self, job: &ClaimedJob, reason: &str) {
+        if job.attempts >= self.settings.max_attempts {
+            tracing::warn!(reason, attempts = job.attempts, "attempts exhausted");
+            self.reject(job, reason).await;
+            return;
+        }
+
+        let backoff = self.backoff(job.attempts);
+
+        match self
+            .job_repository
+            .retry_later(job.id, job.lease_id, reason, backoff)
+            .await
+        {
+            Ok(true) => tracing::warn!(
+                reason,
+                retry_in_secs = backoff.as_secs(),
+                attempts = job.attempts,
+                "job rescheduled"
+            ),
+            Ok(false) => tracing::warn!(reason, "lease lost, the job is owned by another worker"),
+            Err(e) => tracing::error!(error = %e, reason, "failed to reschedule the job"),
+        }
+    }
+
+    async fn reject(&self, job: &ClaimedJob, reason: &str) {
+        match self
+            .job_repository
+            .mark_failed(job.id, job.lease_id, reason)
+            .await
+        {
+            Ok(true) => tracing::warn!(reason, "job marked as failed"),
+            Ok(false) => tracing::warn!(reason, "lease lost, the job is owned by another worker"),
+            Err(e) => tracing::error!(error = %e, reason, "failed to mark the job as failed"),
+        }
+    }
+
+    fn backoff(&self, attempts: i32) -> Duration {
+        let shift = (attempts.clamp(1, 10) as u32) - 1;
+        (self.settings.retry_base * (1u32 << shift)).min(Duration::from_secs(3600))
+    }
+}
