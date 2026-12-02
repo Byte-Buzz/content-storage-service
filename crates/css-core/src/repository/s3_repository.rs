@@ -1,13 +1,17 @@
-use std::time::SystemTime;
+use std::{path::Path, time::SystemTime};
 
-use aws_sdk_s3::presigning::PresigningConfig;
+use aws_sdk_s3::{presigning::PresigningConfig, primitives::ByteStream};
 use time::OffsetDateTime;
+use tokio::fs::File;
 
 use crate::{
     domain::{
         errors::RepositoryError,
         interfaces::S3Interface,
-        models::{PresignedGetRequest, PresignedPost, PresignedPostRequest},
+        models::{
+            ObjectInfo, PresignedGetRequest, PresignedPost, PresignedPostRequest,
+            UploadObjectRequest,
+        },
     },
     infrastructure::{
         config::{S3Config, SigningCredentials},
@@ -83,6 +87,124 @@ impl S3Interface for S3Repository {
             .map_err(|e| RepositoryError::Internal(e.into()))?;
 
         Ok(presigned.uri().to_string())
+    }
+
+    async fn head_object(
+        &self,
+        bucket: &str,
+        key: &str,
+    ) -> Result<Option<ObjectInfo>, RepositoryError> {
+        match self
+            .s3_client
+            .head_object()
+            .bucket(bucket)
+            .key(key)
+            .send()
+            .await
+        {
+            Ok(out) => Ok(Some(ObjectInfo {
+                size: out.content_length().unwrap_or(0),
+                content_type: out.content_type().map(str::to_string),
+            })),
+            Err(err) => match err.as_service_error() {
+                Some(e) if e.is_not_found() => Ok(None),
+                _ => Err(RepositoryError::Internal(err.into())),
+            },
+        }
+    }
+
+    async fn read_object_head(
+        &self,
+        bucket: &str,
+        key: &str,
+        len: usize,
+    ) -> Result<Vec<u8>, RepositoryError> {
+        let result = self
+            .s3_client
+            .get_object()
+            .bucket(bucket)
+            .key(key)
+            .range(format!("bytes=0-{}", len.saturating_sub(1)))
+            .send()
+            .await
+            .map_err(|e| RepositoryError::Internal(e.into()))?;
+
+        let body = result
+            .body
+            .collect()
+            .await
+            .map_err(|e| RepositoryError::Internal(e.into()))?;
+
+        Ok(body.into_bytes().to_vec())
+    }
+
+    async fn download_object(
+        &self,
+        bucket: &str,
+        key: &str,
+        path: &Path,
+    ) -> Result<(), RepositoryError> {
+        let out = self
+            .s3_client
+            .get_object()
+            .bucket(bucket)
+            .key(key)
+            .send()
+            .await
+            .map_err(|e| RepositoryError::Internal(e.into()))?;
+
+        let mut reader = out.body.into_async_read();
+        let mut file = File::create(path)
+            .await
+            .map_err(|e| RepositoryError::Internal(e.into()))?;
+
+        tokio::io::copy(&mut reader, &mut file)
+            .await
+            .map_err(|e| RepositoryError::Internal(e.into()))?;
+
+        Ok(())
+    }
+
+    async fn upload_object(&self, req: UploadObjectRequest) -> Result<(), RepositoryError> {
+        let size = tokio::fs::metadata(&req.path)
+            .await
+            .map_err(|e| RepositoryError::Internal(e.into()))?
+            .len();
+
+        let body = ByteStream::from_path(&req.path)
+            .await
+            .map_err(|e| RepositoryError::Internal(e.into()))?;
+
+        let mut put = self
+            .s3_client
+            .put_object()
+            .bucket(&req.bucket)
+            .key(&req.key)
+            .content_type(&req.content_type)
+            .content_length(size as i64)
+            .body(body);
+
+        if let Some(cd) = &req.content_disposition {
+            put = put.content_disposition(cd);
+        }
+
+        put.send()
+            .await
+            .map_err(|e| RepositoryError::Internal(e.into()))?;
+
+        Ok(())
+    }
+
+    async fn delete_object(&self, bucket: &str, key: &str) -> Result<(), RepositoryError> {
+        self.s3_client
+            .delete_object()
+            .bucket(bucket)
+            .key(key)
+            .send()
+            .await
+            .map_err(|e| RepositoryError::Internal(e.into()))?;
+
+        Ok(())
     }
 
     fn clone_box(&self) -> Box<dyn S3Interface + Send + Sync> {

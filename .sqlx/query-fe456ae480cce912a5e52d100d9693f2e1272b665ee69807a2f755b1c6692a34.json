@@ -1,0 +1,27 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                    INSERT INTO processing_jobs\n                        (file_id, kind)\n                    VALUES ($1, $2)\n                    ON CONFLICT (file_id, kind) DO NOTHING\n                ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        {
+          "Custom": {
+            "name": "processing_job_kind",
+            "kind": {
+              "Enum": [
+                "ingest",
+                "thumbnails",
+                "frames",
+                "transcode"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "fe456ae480cce912a5e52d100d9693f2e1272b665ee69807a2f755b1c6692a34"
+}
