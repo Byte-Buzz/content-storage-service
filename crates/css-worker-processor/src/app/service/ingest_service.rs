@@ -5,7 +5,7 @@ use css_core::{
         errors::RepositoryError,
         interfaces::{AppInterface, JobInterface, S3Interface, UploadInterface},
         models::{
-            App, ClaimedJob, CompleteIngest, CreateFile, ProcessingJobKind, Upload,
+            App, ClaimedJob, CompleteIngest, CreateFile, ProcessingJobKind, RejectReason, Upload,
             UploadObjectRequest,
         },
         processing::is_supported,
@@ -56,7 +56,10 @@ impl IngestService {
     pub async fn handle(&self, job: &ClaimedJob) {
         let outcome = match job.kind {
             ProcessingJobKind::Ingest => self.ingest(job).await,
-            _ => Outcome::Reject("unexpected job kind"),
+            kind => {
+                tracing::error!(?kind, file_id = %job.file_id, "unexpected job kind claimed");
+                return self.fail(job, "unexpected job kind").await;
+            }
         };
 
         match outcome {
@@ -96,7 +99,9 @@ impl IngestService {
 
         let app = match self.app_repository.get_by_id(upload.app_id).await {
             Ok(v) => v,
-            Err(RepositoryError::NotFound) => return Err(Outcome::Reject("app not found")),
+            Err(RepositoryError::NotFound) => {
+                return Err(Outcome::Reject(RejectReason::AppNotFound));
+            }
             Err(e) => {
                 tracing::warn!(error = %e, "failed to load the app");
                 return Err(Outcome::Retry("failed to load the app"));
@@ -121,7 +126,7 @@ impl IngestService {
         let file_size = head.size;
 
         if file_size > upload.max_size {
-            return Err(Outcome::Reject("file exceeds max size"));
+            return Err(Outcome::Reject(RejectReason::TooLarge));
         }
 
         let prefix = match self
@@ -146,7 +151,7 @@ impl IngestService {
                     .iter()
                     .any(|a| a.eq_ignore_ascii_case(ct))
                 {
-                    return Err(Outcome::Reject("content type is not accepted"));
+                    return Err(Outcome::Reject(RejectReason::TypeNotAccepted));
                 }
                 (ct.to_string(), true)
             }
@@ -156,7 +161,7 @@ impl IngestService {
                     || declared.starts_with("video/")
                     || declared.starts_with("audio/")
                 {
-                    return Err(Outcome::Reject("could not verify content type"));
+                    return Err(Outcome::Reject(RejectReason::TypeUnverified));
                 }
                 (declared, false)
             }
@@ -204,7 +209,7 @@ impl IngestService {
         match media::strip_metadata(path, content_type).await {
             Ok(()) => {}
             Err(media::StripError::Invalid { .. }) => {
-                return Outcome::Reject("media tool rejected the file");
+                return Outcome::Reject(RejectReason::MediaError);
             }
             Err(e) => {
                 tracing::warn!(error = %e, "metadata stripping failed");
@@ -276,8 +281,7 @@ impl IngestService {
     async fn schedule_retry(&self, job: &ClaimedJob, reason: &str) {
         if job.attempts >= self.settings.max_attempts {
             tracing::warn!(reason, attempts = job.attempts, "attempts exhausted");
-            self.reject(job, reason).await;
-            return;
+            return self.fail(job, reason).await;
         }
 
         let backoff = self.backoff(job.attempts);
@@ -298,7 +302,11 @@ impl IngestService {
         }
     }
 
-    async fn reject(&self, job: &ClaimedJob, reason: &str) {
+    async fn reject(&self, job: &ClaimedJob, reason: RejectReason) {
+        self.fail(job, reason.as_str()).await;
+    }
+
+    async fn fail(&self, job: &ClaimedJob, reason: &str) {
         match self
             .job_repository
             .mark_failed(job.id, job.lease_id, reason)
