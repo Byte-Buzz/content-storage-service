@@ -3,6 +3,7 @@ syntax = "proto3";
 package content_storage.v1;
 
 import "google/protobuf/timestamp.proto";
+import "content_storage/v1/types.proto";
 
 // Owner of the file storage. Clients upload directly to storage using
 // forms issued here; the service never receives file bytes itself.
@@ -13,19 +14,6 @@ service ContentStorageService {
   // Returns presigned download URLs for stored files.
   // The caller is responsible for checking access before requesting them.
   rpc GetDownloadUrls(GetDownloadUrlsRequest) returns (GetDownloadUrlsResponse);
-}
-
-// Processing performed by the service itself.
-// A task that does not support the verified content type of the file is skipped:
-// the received event lists only the tasks that were actually scheduled.
-enum ProcessingTask {
-  PROCESSING_TASK_UNSPECIFIED = 0;
-  // Create preview variants: resized images, animated WebP for GIF, posters for video.
-  PROCESSING_TASK_THUMBNAILS = 1;
-  // Extract frames for external analysis (for example, NSFW checks).
-  PROCESSING_TASK_FRAMES = 2;
-  // Replace the original with a version optimized for the web (currently video only).
-  PROCESSING_TASK_TRANSCODE = 3;
 }
 
 message CreateUploadRequest {

@@ -2,6 +2,8 @@ syntax = "proto3";
 
 package content_storage.v1;
 
+import "content_storage/v1/types.proto";
+
 // Why a file was rejected. The file is not stored in this case and is not
 // present in files: the client should show an error instead of a placeholder.
 enum RejectReason {
