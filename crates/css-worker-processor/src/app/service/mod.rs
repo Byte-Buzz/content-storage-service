@@ -1,6 +1,6 @@
 mod ingest_service;
 
-use css_core::repository::Repositories;
+use css_core::{domain::models::RejectReason, repository::Repositories};
 pub use ingest_service::{IngestService, IngestSettings};
 
 use crate::config::Config;
@@ -8,7 +8,7 @@ use crate::config::Config;
 pub enum Outcome {
     Done,
     Retry(&'static str),
-    Reject(&'static str),
+    Reject(RejectReason),
 }
 
 pub struct Services {

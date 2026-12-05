@@ -1,4 +1,4 @@
-use super::CreateFile;
+use super::{CreateFile, OutboxEvent};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "db", derive(sqlx::Type))]
@@ -39,4 +39,5 @@ pub struct CompleteIngest {
     pub lease_id: uuid::Uuid,
     pub file: CreateFile,
     pub child_tasks: Vec<ProcessingJobKind>,
+    pub event: OutboxEvent,
 }

@@ -9,6 +9,7 @@ use tokio::{
 mod app;
 mod config;
 mod media;
+mod transport;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
