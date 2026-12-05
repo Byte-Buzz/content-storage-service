@@ -23,7 +23,7 @@ message CreateUploadRequest {
   // verified after upload and the file is rejected on a category mismatch.
   string content_type = 2;
   // Real content types accepted after upload, exact match.
-  // If empty, only the category of the declared type is checked.
+  // If empty, only the declared content type is accepted.
   repeated string accepted_content_types = 3;
   // Maximum file size in bytes, enforced by storage.
   uint64 max_size = 4;

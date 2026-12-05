@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use crate::domain::{
     errors::RepositoryError,
-    models::{ClaimedJob, CompleteIngest, ProcessingJobKind},
+    models::{ClaimedJob, CompleteIngest, OutboxEvent, ProcessingJobKind},
 };
 
 #[async_trait::async_trait]
@@ -32,6 +32,7 @@ pub trait JobInterface: Send + Sync {
         job_id: i64,
         lease_id: uuid::Uuid,
         reason: &str,
+        event: Option<&OutboxEvent>,
     ) -> Result<bool, RepositoryError>;
 
     async fn complete(&self, job_id: i64, lease_id: uuid::Uuid) -> Result<bool, RepositoryError>;

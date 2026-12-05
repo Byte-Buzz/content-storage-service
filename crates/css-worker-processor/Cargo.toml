@@ -7,7 +7,18 @@ publish = false
 [dependencies]
 css-core = { workspace = true, features = ["db"] }
 
+# Proto
+tonic.workspace = true
+prost.workspace = true
+
+# Tools
+uuid.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal", "time", "sync", "fs", "process"] }
 thiserror.workspace = true
-tracing.workspace = true
 infer.workspace = true
+
+# Logging
+tracing.workspace = true
+
+[build-dependencies]
+tonic-prost-build.workspace = true

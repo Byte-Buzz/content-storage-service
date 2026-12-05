@@ -5,8 +5,8 @@ use css_core::{
         errors::RepositoryError,
         interfaces::{AppInterface, JobInterface, S3Interface, UploadInterface},
         models::{
-            App, ClaimedJob, CompleteIngest, CreateFile, ProcessingJobKind, RejectReason, Upload,
-            UploadObjectRequest,
+            App, ClaimedJob, CompleteIngest, CreateFile, OutboxEvent, ProcessingJobKind,
+            ProcessingTask, RejectReason, Upload, UploadObjectRequest,
         },
         processing::is_supported,
         storage_keys::{ORIGINAL_VARIANT, temp_key, variant_key},
@@ -14,7 +14,11 @@ use css_core::{
     repository::Repositories,
 };
 
-use crate::{app::service::Outcome, media};
+use crate::{
+    app::service::Outcome,
+    media,
+    transport::amqp::{Received, file_received, file_rejected},
+};
 
 pub struct IngestService {
     upload_repository: Box<dyn UploadInterface>,
@@ -40,6 +44,7 @@ struct Prepared {
     content_type: String,
     verified: bool,
     path: PathBuf,
+    size: u64,
 }
 
 impl IngestService {
@@ -58,7 +63,7 @@ impl IngestService {
             ProcessingJobKind::Ingest => self.ingest(job).await,
             kind => {
                 tracing::error!(?kind, file_id = %job.file_id, "unexpected job kind claimed");
-                return self.fail(job, "unexpected job kind").await;
+                return self.fail(job, "unexpected job kind", None).await;
             }
         };
 
@@ -142,21 +147,28 @@ impl IngestService {
         };
 
         let file_type = infer::get(&prefix);
+        let declared = upload.content_type.trim().to_ascii_lowercase();
 
         let (content_type, verified) = match file_type {
             Some(t) => {
                 let ct = t.mime_type();
-                if !upload
-                    .accepted_content_types
-                    .iter()
-                    .any(|a| a.eq_ignore_ascii_case(ct))
-                {
+
+                let accepted = if upload.accepted_content_types.is_empty() {
+                    declared.eq(ct)
+                } else {
+                    upload
+                        .accepted_content_types
+                        .iter()
+                        .any(|a| a.eq_ignore_ascii_case(ct))
+                };
+
+                if !accepted {
                     return Err(Outcome::Reject(RejectReason::TypeNotAccepted));
                 }
+
                 (ct.to_string(), true)
             }
             None => {
-                let declared = upload.content_type.trim().to_ascii_lowercase();
                 if declared.starts_with("image/")
                     || declared.starts_with("video/")
                     || declared.starts_with("audio/")
@@ -182,6 +194,7 @@ impl IngestService {
             temp_key: key,
             upload,
             verified,
+            size: file_size as u64,
         })
     }
 
@@ -195,6 +208,7 @@ impl IngestService {
             app,
             upload,
             verified,
+            size,
         } = prepared;
 
         if let Err(e) = self
@@ -217,11 +231,13 @@ impl IngestService {
             }
         }
 
+        let original_key = variant_key(&app.name, ORIGINAL_VARIANT, job.file_id);
+
         if let Err(e) = self
             .s3_repository
             .upload_object(UploadObjectRequest {
                 bucket: self.settings.bucket.clone(),
-                key: variant_key(&app.name, ORIGINAL_VARIANT, job.file_id),
+                key: original_key.clone(),
                 path: path.clone(),
                 content_type: content_type.clone(),
                 content_disposition: Some(
@@ -234,15 +250,29 @@ impl IngestService {
             return Outcome::Retry("failed to upload the object");
         }
 
-        let (child_tasks, skipped_tasks): (Vec<ProcessingJobKind>, Vec<ProcessingJobKind>) = upload
+        let (enqueued, skipped): (Vec<ProcessingTask>, Vec<ProcessingTask>) = upload
             .tasks
             .iter()
-            .map(ProcessingJobKind::from)
-            .partition(|kind| is_supported(*kind, content_type));
+            .partition(|task| is_supported(ProcessingJobKind::from(*task), content_type));
 
-        if !skipped_tasks.is_empty() {
-            tracing::debug!(?skipped_tasks, content_type = %content_type, "tasks skipped for this type");
+        if !skipped.is_empty() {
+            tracing::debug!(?skipped, content_type = %content_type, "tasks skipped for this type");
         }
+
+        let child_tasks = enqueued.iter().map(ProcessingJobKind::from).collect();
+
+        let event = file_received(Received {
+            original_key,
+            app: app.name.clone(),
+            content_type: content_type.clone(),
+            verified: *verified,
+            size: *size,
+            tasks: enqueued,
+            skipped_tasks: skipped,
+            external_tasks: upload.external_tasks.clone(),
+            file_id: upload.id,
+            info: upload.info.clone().unwrap_or_default(),
+        });
 
         let result = self
             .job_repository
@@ -256,6 +286,7 @@ impl IngestService {
                     variants: vec![ORIGINAL_VARIANT.to_string()],
                 },
                 child_tasks,
+                event,
             })
             .await;
 
@@ -264,7 +295,7 @@ impl IngestService {
                 if let Err(e) = self.s3_repository.delete_object(temp_bucket, key).await {
                     tracing::warn!(error = %e, "failed to delete the temp object");
                 }
-                tracing::info!(content_type = %content_type, "file ingested");
+                tracing::info!(content_type = %content_type, size, "file ingested");
                 Outcome::Done
             }
             Ok(false) => {
@@ -281,7 +312,7 @@ impl IngestService {
     async fn schedule_retry(&self, job: &ClaimedJob, reason: &str) {
         if job.attempts >= self.settings.max_attempts {
             tracing::warn!(reason, attempts = job.attempts, "attempts exhausted");
-            return self.fail(job, reason).await;
+            return self.fail(job, reason, None).await;
         }
 
         let backoff = self.backoff(job.attempts);
@@ -303,13 +334,14 @@ impl IngestService {
     }
 
     async fn reject(&self, job: &ClaimedJob, reason: RejectReason) {
-        self.fail(job, reason.as_str()).await;
+        let event = file_rejected(job.file_id, reason);
+        self.fail(job, reason.as_str(), Some(&event)).await;
     }
 
-    async fn fail(&self, job: &ClaimedJob, reason: &str) {
+    async fn fail(&self, job: &ClaimedJob, reason: &str, event: Option<&OutboxEvent>) {
         match self
             .job_repository
-            .mark_failed(job.id, job.lease_id, reason)
+            .mark_failed(job.id, job.lease_id, reason, event)
             .await
         {
             Ok(true) => tracing::warn!(reason, "job marked as failed"),

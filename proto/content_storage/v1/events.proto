@@ -36,13 +36,14 @@ message FileReceived {
   repeated ProcessingTask skipped_tasks = 8;
   // tasks performed by other services, copied from the upload request.
   repeated string external_tasks = 9;
+  // caller payload for external services, copied from the upload request.
+  bytes info = 10;
 }
 
 // The file is not stored: nothing to wait for.
 message FileRejected {
-  string app = 1;
-  string file_id = 2;
-  RejectReason reason = 3;
+  string file_id = 1;
+  RejectReason reason = 2;
   // human readable detail for logs, not for the client.
-  string details = 4;
+  string details = 3;
 }

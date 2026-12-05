@@ -1052,9 +1052,13 @@ version = "0.1.0"
 dependencies = [
  "css-core",
  "infer",
+ "prost",
  "thiserror",
  "tokio",
+ "tonic",
+ "tonic-prost-build",
  "tracing",
+ "uuid",
 ]
 
 [[package]]

@@ -4,7 +4,7 @@ use crate::{
     domain::{
         errors::RepositoryError,
         interfaces::JobInterface,
-        models::{ClaimedJob, CompleteIngest, ProcessingJobKind},
+        models::{ClaimedJob, CompleteIngest, OutboxEvent, ProcessingJobKind},
     },
     repository::map_sqlx_error,
 };
@@ -108,8 +108,11 @@ impl JobInterface for JobRepository {
         job_id: i64,
         lease_id: uuid::Uuid,
         reason: &str,
+        event: Option<&OutboxEvent>,
     ) -> Result<bool, RepositoryError> {
-        sqlx::query!(
+        let mut tx = self.pool.begin().await.map_err(map_sqlx_error)?;
+
+        let updated = sqlx::query!(
             r#"
                 UPDATE processing_jobs
                 SET failed_at = now(),
@@ -122,10 +125,21 @@ impl JobInterface for JobRepository {
             job_id,
             lease_id,
         )
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
-        .map(|v| v.rows_affected() != 0)
-        .map_err(map_sqlx_error)
+        .map_err(map_sqlx_error)?
+        .rows_affected();
+
+        if updated == 0 {
+            return Ok(false);
+        }
+
+        if let Some(event) = event {
+            insert_event(&mut tx, event).await.map_err(map_sqlx_error)?;
+        }
+
+        tx.commit().await.map_err(map_sqlx_error)?;
+        Ok(true)
     }
 
     async fn complete(&self, job_id: i64, lease_id: uuid::Uuid) -> Result<bool, RepositoryError> {
@@ -199,6 +213,10 @@ impl JobInterface for JobRepository {
             .await
             .map_err(map_sqlx_error)?;
 
+        insert_event(&mut tx, &params.event)
+            .await
+            .map_err(map_sqlx_error)?;
+
         tx.commit().await.map_err(map_sqlx_error)?;
         Ok(true)
     }
@@ -208,4 +226,19 @@ impl JobInterface for JobRepository {
             pool: self.pool.clone(),
         })
     }
+}
+
+async fn insert_event(tx: &mut sqlx::PgConnection, event: &OutboxEvent) -> Result<(), sqlx::Error> {
+    sqlx::query!(
+        r#"
+            INSERT INTO outbox
+                (routing_key, payload)
+            VALUES ($1, $2)
+        "#,
+        event.routing_key,
+        event.payload,
+    )
+    .execute(tx)
+    .await?;
+    Ok(())
 }

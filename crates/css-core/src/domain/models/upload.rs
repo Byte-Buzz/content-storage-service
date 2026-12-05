@@ -18,7 +18,7 @@ pub struct Upload {
     pub expires_at: OffsetDateTime,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 #[cfg_attr(feature = "db", derive(sqlx::Type))]
 #[cfg_attr(
     feature = "db",
