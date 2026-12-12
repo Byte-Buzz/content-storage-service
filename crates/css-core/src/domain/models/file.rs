@@ -1,6 +1,4 @@
-use chrono::Utc;
-
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 #[cfg_attr(feature = "db", derive(sqlx::FromRow))]
 pub struct File {
     pub id: uuid::Uuid,
@@ -9,7 +7,7 @@ pub struct File {
     pub variants: Vec<String>,
     pub visibility: FileVisibility,
     pub visibility_version: i64,
-    pub created_at: chrono::DateTime<Utc>,
+    pub created_at: time::OffsetDateTime,
 }
 
 #[derive(Debug, Clone, Default)]

@@ -1,0 +1,49 @@
+syntax = "proto3";
+
+package content_storage.v1;
+
+import "content_storage/v1/types.proto";
+
+// Why a file was rejected. The file is not stored in this case and is not
+// present in files: the client should show an error instead of a placeholder.
+enum RejectReason {
+  REJECT_REASON_UNSPECIFIED = 0;
+  // The object is larger than the limit given in CreateUpload.
+  REJECT_REASON_TOO_LARGE = 1;
+  // The verified content type is not in accepted_content_types.
+  REJECT_REASON_TYPE_NOT_ACCEPTED = 2;
+  // The bytes look like an image, video or audio file, but the type could not be verified.
+  REJECT_REASON_TYPE_UNVERIFIED = 3;
+  // ffmpeg or exiftool could not process the file.
+  REJECT_REASON_MEDIA_ERROR = 4;
+  // The upload is linked to an app that does not exist.
+  REJECT_REASON_APP_NOT_FOUND = 5;
+}
+
+// The file is stored and processing tasks are scheduled.
+// Skipped tasks are listed explicitly: the caller waits for every task it
+// has requested, so a task missing from both lists would hang it forever.
+message FileReceived {
+  string app = 1;
+  string file_id = 2;
+  string content_type = 3;
+  // false when the type could not be verified and the declared one is used.
+  bool verified = 4;
+  uint64 size = 5;
+  // storage key of the original, the caller builds URLs from it.
+  string original_key = 6;
+  repeated ProcessingTask tasks = 7;
+  repeated ProcessingTask skipped_tasks = 8;
+  // tasks performed by other services, copied from the upload request.
+  repeated string external_tasks = 9;
+  // caller payload for external services, copied from the upload request.
+  bytes info = 10;
+}
+
+// The file is not stored: nothing to wait for.
+message FileRejected {
+  string file_id = 1;
+  RejectReason reason = 2;
+  // human readable detail for logs, not for the client.
+  string details = 3;
+}

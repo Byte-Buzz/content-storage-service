@@ -2,20 +2,29 @@ use std::collections::HashMap;
 
 use aws_sigv4::sign::v4::{calculate_signature, generate_signing_key};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use chrono::{DateTime, Utc};
 use serde_json::json;
+use time::{OffsetDateTime, format_description::BorrowedFormatItem, macros::format_description};
 
 use crate::{domain::models::PresignedPostRequest, infrastructure::config::SigningCredentials};
+
+const EXPIRATION: &[BorrowedFormatItem<'static>] =
+    format_description!("[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z");
+const DATE_STAMP: &[BorrowedFormatItem<'static>] = format_description!("[year][month][day]");
+const AMZ_DATE: &[BorrowedFormatItem<'static>] =
+    format_description!("[year][month][day]T[hour][minute][second]Z");
 
 pub fn sign_post_policy(
     credentials: &SigningCredentials,
     bucket: &str,
     req: &PresignedPostRequest,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> HashMap<String, String> {
-    let expiration = req.expires_at.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string();
-    let date = now.format("%Y%m%d").to_string();
-    let amz_date = now.format("%Y%m%dT%H%M%SZ").to_string();
+    let expiration = req
+        .expires_at
+        .format(EXPIRATION)
+        .expect("static format description");
+    let date = now.format(DATE_STAMP).expect("static format description");
+    let amz_date = now.format(AMZ_DATE).expect("static format description");
     let credential = format!(
         "{}/{}/{}/s3/aws4_request",
         &credentials.access_key, date, &credentials.region

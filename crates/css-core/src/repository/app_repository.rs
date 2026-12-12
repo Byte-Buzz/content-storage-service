@@ -33,6 +33,21 @@ impl AppInterface for AppRepository {
         .map_err(map_sqlx_error)
     }
 
+    async fn get_by_id(&self, id: i64) -> Result<models::App, RepositoryError> {
+        sqlx::query_as!(
+            models::App,
+            r#"
+                SELECT id, name
+                FROM app
+                WHERE id = $1
+            "#,
+            id,
+        )
+        .fetch_one(&self.pool)
+        .await
+        .map_err(map_sqlx_error)
+    }
+
     fn clone_box(&self) -> Box<dyn AppInterface + Send + Sync> {
         Box::new(AppRepository {
             pool: self.pool.clone(),

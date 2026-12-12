@@ -3,6 +3,7 @@ syntax = "proto3";
 package content_storage.v1;
 
 import "google/protobuf/timestamp.proto";
+import "content_storage/v1/types.proto";
 
 // Owner of the file storage. Clients upload directly to storage using
 // forms issued here; the service never receives file bytes itself.
@@ -15,19 +16,6 @@ service ContentStorageService {
   rpc GetDownloadUrls(GetDownloadUrlsRequest) returns (GetDownloadUrlsResponse);
 }
 
-// Processing performed by the service itself.
-// A task that does not support the verified content type of the file is skipped:
-// the received event lists only the tasks that were actually scheduled.
-enum ProcessingTask {
-  PROCESSING_TASK_UNSPECIFIED = 0;
-  // Create preview variants: resized images, animated WebP for GIF, posters for video.
-  PROCESSING_TASK_THUMBNAILS = 1;
-  // Extract frames for external analysis (for example, NSFW checks).
-  PROCESSING_TASK_FRAMES = 2;
-  // Replace the original with a version optimized for the web (currently video only).
-  PROCESSING_TASK_TRANSCODE = 3;
-}
-
 message CreateUploadRequest {
   // Application namespace, used as the key prefix (for example, "mytro").
   string app_name = 1;
@@ -35,7 +23,7 @@ message CreateUploadRequest {
   // verified after upload and the file is rejected on a category mismatch.
   string content_type = 2;
   // Real content types accepted after upload, exact match.
-  // If empty, only the category of the declared type is checked.
+  // If empty, only the declared content type is accepted.
   repeated string accepted_content_types = 3;
   // Maximum file size in bytes, enforced by storage.
   uint64 max_size = 4;
